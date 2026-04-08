@@ -1,224 +1,167 @@
-# 🧠 Intelligent Data Analyzer
-
 import streamlit as st
-
-# ✅ MUST BE FIRST
-st.set_page_config(page_title="Intelligent Data Analyzer", layout="wide")
-
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
-
+import json
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LinearRegression, LogisticRegression
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import (
-    mean_absolute_error, mean_squared_error, r2_score,
-    accuracy_score, confusion_matrix
-)
+from sklearn.metrics import accuracy_score, mean_squared_error, r2_score
 
+# ===================== PAGE CONFIG =====================
+st.set_page_config(page_title="Advanced Data Analyzer", layout="wide")
 
-# =========================
-# 🎨 THEME
-# =========================
-def apply_theme(theme):
-    colors = {
-        "Light": "#ffffff",
-        "Dark": "#0f172a",
-        "Blue": "#eff6ff",
-        "Green": "#f0fdf4"
-    }
-    st.markdown(f"""
-    <style>
-    .stApp {{ background-color: {colors[theme]}; }}
-    </style>
-    """, unsafe_allow_html=True)
+# ===================== SIDEBAR =====================
+st.sidebar.title("🎛️ Controls")
 
+bg_color = st.sidebar.color_picker("Pick Background Color", "#f5f5f5")
+plot_palette = st.sidebar.selectbox("Select Color Palette", ["viridis", "coolwarm", "Set2", "Blues"])
 
-# =========================
-# 🔍 ANALYZER
-# =========================
-def detect_time_columns(df):
-    cols = []
-    for col in df.select_dtypes(include=["object", "category"]).columns:
-        sample = df[col].dropna().astype(str).head(100)
+st.markdown(f"""
+<style>
+.stApp {{ background-color: {bg_color}; }}
+</style>
+""", unsafe_allow_html=True)
 
-        # ✅ FIXED HERE (removed deprecated argument)
-        parsed = pd.to_datetime(sample, errors="coerce")
+page = st.sidebar.radio("📌 Navigate", ["Overview", "EDA", "Advanced Visuals", "ML Models"])
 
-        if len(sample) > 0 and parsed.notna().mean() > 0.7:
-            cols.append(col)
-    return cols
+# ✅ FILE TYPE SELECTION FIRST
+file_type = st.sidebar.selectbox("Select File Type", ["CSV", "Excel", "JSON", "Text"])
 
+file_types_map = {
+    "CSV": ["csv"],
+    "Excel": ["xlsx"],
+    "JSON": ["json"],
+    "Text": ["txt"]
+}
 
-def analyze_dataset(df):
-    numerical = df.select_dtypes(include=["number"]).columns.tolist()
-    categorical = df.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
-    time_cols = detect_time_columns(df)
-    text_cols = [c for c in categorical if df[c].astype(str).str.len().mean() > 20]
+file = st.sidebar.file_uploader("Upload File", type=file_types_map[file_type])
 
-    missing = df.isna().sum()
+# ===================== FILE HANDLER =====================
+def load_file(file):
+    if file.name.endswith(".csv"):
+        return pd.read_csv(file)
 
-    return {
-        "n_rows": df.shape[0],
-        "n_cols": df.shape[1],
-        "numerical_cols": numerical,
-        "categorical_cols": categorical,
-        "time_cols": time_cols,
-        "text_cols": text_cols,
-        "clean_columns": int((missing == 0).sum()),
-        "unclean_columns": int((missing > 0).sum()),
-        "missing_per_column": missing.to_dict()
-    }
+    elif file.name.endswith(".xlsx"):
+        return pd.read_excel(file)
 
+    elif file.name.endswith(".json"):
+        data = json.load(file)
+        return pd.json_normalize(data)
 
-def auto_feature_selection(df, target):
-    drop_cols = []
-    reasons = {}
+    elif file.name.endswith(".txt"):
+        try:
+            return pd.read_csv(file, delimiter='\t')
+        except:
+            return pd.read_csv(file)
 
-    for col in df.columns:
-        if col == target:
-            continue
+    else:
+        return None
 
-        unique_ratio = df[col].nunique() / len(df)
-        if unique_ratio > 0.95:
-            drop_cols.append(col)
-            reasons[col] = "High uniqueness (ID-like)"
-            continue
-
-        if df[col].nunique() <= 1:
-            drop_cols.append(col)
-            reasons[col] = "Constant column"
-            continue
-
-        if df[col].isna().mean() > 0.5:
-            drop_cols.append(col)
-            reasons[col] = "Too many missing values"
-            continue
-
-        if pd.api.types.is_numeric_dtype(df[col]) and pd.api.types.is_numeric_dtype(df[target]):
-            corr_matrix = df[[col, target]].corr()
-            if corr_matrix.shape[0] > 1:
-                corr = corr_matrix.iloc[0, 1]
-                if pd.notna(corr) and abs(corr) < 0.01:
-                    drop_cols.append(col)
-                    reasons[col] = "Low correlation with target"
-                    continue
-
-    return drop_cols, reasons
-
-
-# =========================
-# 🧠 DECISION ENGINE
-# =========================
-def decide_analysis(f):
-    return [
-        {"name": "Statistical", "enabled": len(f["numerical_cols"]) > 0,
-         "checklist": {"Has numerical columns": len(f["numerical_cols"]) > 0}},
-        {"name": "EDA", "enabled": len(f["numerical_cols"]) > 0 and len(f["categorical_cols"]) > 0,
-         "checklist": {"Has numerical columns": len(f["numerical_cols"]) > 0,
-                       "Has categorical columns": len(f["categorical_cols"]) > 0}},
-        {"name": "Time Series", "enabled": len(f["time_cols"]) > 0,
-         "checklist": {"Has time column": len(f["time_cols"]) > 0}},
-        {"name": "Text Analysis", "enabled": len(f["text_cols"]) > 0,
-         "checklist": {"Has text column": len(f["text_cols"]) > 0}},
-        {"name": "Data Cleaning", "enabled": f["unclean_columns"] > 0,
-         "checklist": {"Has missing values": f["unclean_columns"] > 0}}
-    ]
-
-
-# =========================
-# 🤖 ML ENGINE
-# =========================
-def decide_ml(df, target):
-    y = df[target].dropna()
-
-    if len(y) == 0:
-        return None, "No valid target", []
-
-    if pd.api.types.is_numeric_dtype(y):
-        if y.nunique() <= 10:
-            return ("Classification", "Few unique numeric values",
-                    ["Logistic Regression", "Decision Tree", "Random Forest"])
-        else:
-            return ("Regression", "Continuous numeric target",
-                    ["Linear Regression", "Decision Tree", "Random Forest"])
-
-    return ("Classification", "Categorical target",
-            ["Logistic Regression", "Decision Tree", "Random Forest"])
-
-
-# =========================
-# 🎛️ SIDEBAR
-# =========================
-st.sidebar.title("⚙️ Settings")
-
-theme = st.sidebar.selectbox("Theme", ["Light", "Dark", "Blue", "Green"])
-apply_theme(theme)
-
-file = st.sidebar.file_uploader("Upload CSV", type=["csv"])
-
-# =========================
-# 🚀 MAIN
-# =========================
-st.title("🧠 Intelligent Data Analyzer")
+# ===================== MAIN =====================
+st.title("🧠 Advanced Intelligent Data Analyzer")
 
 if file:
-    df = pd.read_csv(file)
+    df = load_file(file)
 
-    target = st.sidebar.selectbox("Select Target Column", df.columns)
+    if df is None:
+        st.error("Unsupported file format")
+        st.stop()
 
-    f = analyze_dataset(df)
-
-    st.subheader("📊 Dataset Overview")
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Rows", f["n_rows"])
-    c2.metric("Columns", f["n_cols"])
-    c3.metric("Numerical", len(f["numerical_cols"]))
-    c4.metric("Categorical", len(f["categorical_cols"]))
-    c5.metric("Clean", f["clean_columns"])
-    c6.metric("Missing", f["unclean_columns"])
-
+    st.subheader("Dataset Preview")
     st.dataframe(df.head())
 
-    st.subheader("🧠 Decision Engine")
-    decisions = decide_analysis(f)
-    enabled = []
+    num_cols = df.select_dtypes(include=np.number).columns
+    cat_cols = df.select_dtypes(include=['object', 'category']).columns
 
-    for d in decisions:
-        if d["enabled"]:
-            st.success(f"✅ {d['name']}")
-            enabled.append(d["name"])
+    # ===================== OVERVIEW =====================
+    if page == "Overview":
+        st.subheader("📊 Dataset Overview")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Rows", df.shape[0])
+        col2.metric("Columns", df.shape[1])
+        col3.metric("Missing Values", df.isna().sum().sum())
+
+        st.write("### Column Types")
+        st.write(df.dtypes)
+
+    # ===================== EDA =====================
+    elif page == "EDA":
+        st.subheader("📊 Exploratory Data Analysis")
+
+        selected_col = st.selectbox("Select Column", df.columns)
+
+        if selected_col in num_cols:
+            fig, ax = plt.subplots()
+            sns.histplot(df[selected_col], kde=True, ax=ax)
+            st.pyplot(fig)
+
+        elif selected_col in cat_cols:
+            fig, ax = plt.subplots()
+            df[selected_col].value_counts().plot(kind='bar', ax=ax)
+            st.pyplot(fig)
+
+        if len(num_cols) > 1:
+            st.write("### Correlation Heatmap")
+            fig, ax = plt.subplots()
+            sns.heatmap(df[num_cols].corr(), annot=True, cmap=plot_palette, ax=ax)
+            st.pyplot(fig)
+
+    # ===================== ADVANCED VISUALS =====================
+    elif page == "Advanced Visuals":
+        st.subheader("📈 Advanced Visualizations")
+
+        if len(num_cols) >= 2:
+            x = st.selectbox("X-axis", num_cols)
+            y = st.selectbox("Y-axis", num_cols)
+
+            fig = plt.figure()
+            ax = fig.add_subplot(111, projection='3d')
+
+            ax.scatter(df[x], df[y], df[y])
+
+            ax.set_xlabel(x)
+            ax.set_ylabel(y)
+            ax.set_zlabel("Z")
+
+            st.pyplot(fig)
+
+        if len(num_cols) > 1:
+            st.write("### Pairplot")
+            fig = sns.pairplot(df[num_cols])
+            st.pyplot(fig)
+
+    # ===================== ML =====================
+    elif page == "ML Models":
+        st.subheader("🤖 Machine Learning")
+
+        target = st.selectbox("Select Target", df.columns)
+
+        data = df.dropna().copy()
+
+        X = pd.get_dummies(data.drop(columns=[target]), drop_first=True)
+        y = data[target]
+
+        imputer = SimpleImputer(strategy="mean")
+        X = pd.DataFrame(imputer.fit_transform(X), columns=X.columns)
+
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2)
+
+        if y.nunique() > 10:
+            model = LinearRegression()
+            model.fit(X_train, y_train)
+            pred = model.predict(X_test)
+
+            st.write("R2 Score:", r2_score(y_test, pred))
+            st.write("RMSE:", np.sqrt(mean_squared_error(y_test, pred)))
+
         else:
-            st.error(f"❌ {d['name']}")
+            model = LogisticRegression(max_iter=1000)
+            model.fit(X_train, y_train)
+            pred = model.predict(X_test)
 
-        st.write("Checklist:")
-        for k, v in d["checklist"].items():
-            st.write(f"{'✔' if v else '✖'} {k}")
-
-        reason = ", ".join([k for k, v in d["checklist"].items() if v])
-        st.info(f"Reason: {reason if reason else 'Conditions not satisfied'}")
-
-        st.markdown("---")
-
-    st.subheader("🤖 Machine Learning")
-    ml_type, reason, models = decide_ml(df, target)
-
-    if ml_type:
-        st.success(f"{ml_type}")
-        st.info(reason)
-
-        st.write("Suggested Models:")
-        for m in models:
-            st.write(f"✔ {m}")
-
-        enabled.append("Machine Learning")
-
-    choice = st.selectbox("Select Analysis", enabled)
-
-    if choice == "Statistical":
-        st.write(df.describe())
+            st.write("Accuracy:", accuracy_score(y_test, pred))
 
 else:
-    st.info("Upload dataset to begin 🚀")
+    st.info("Upload a file (CSV, Excel, JSON, TXT) to begin 🚀")
